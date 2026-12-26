@@ -429,6 +429,69 @@ module Api
         render json: serialize(session.reload), status: :accepted
       end
 
+      # POST /api/v2/scribe_sessions/:id/plan
+      #
+      # One planning step for the on-screen agent: the request, the screen as a
+      # numbered element list and the steps taken so far -> the next steps (see
+      # Scribe::AgentPlanner). Uses the account's `agent` model assignment, or the
+      # structuring one when no agent assignment exists, so setting that model's
+      # `service_tier` makes the agent fast. Either credential works;
+      # a session token reaches only its own session.
+      #
+      # The request is either JSON with an `utterance`, or multipart with an
+      # `audio` part (one spoken command) and a `payload` part holding the same
+      # JSON. With audio the command is transcribed in this request, so a spoken
+      # command is one call, and the session is never committed, so it can serve
+      # many commands. The transcript is returned alongside the plan.
+      def plan
+        session = find_session
+        return unless session
+        return if reject_expired(session)
+
+        body = plan_params
+        utterance = body[:utterance].to_s.strip
+        heard = nil
+
+        if params[:audio].present?
+          content_type = validate_plan_audio(params[:audio])
+          return unless content_type
+
+          heard = transcribe_command(session, params[:audio], content_type)
+          utterance = heard.text.to_s.strip
+          # A client that can often act on the words alone asks for just them.
+          if ActiveModel::Type::Boolean.new.cast(params[:transcribe_only])
+            return render json: { transcript: utterance }, status: :ok
+          end
+          # Nothing intelligible was said: no reason to pay for a plan.
+          return render json: { transcript: "", say: nil, steps: [], done: true }, status: :ok if utterance.blank?
+        end
+
+        if utterance.blank?
+          render_error(code: "validation_error", message: "utterance or audio is required",
+                       status: :unprocessable_entity)
+          return
+        end
+
+        planner = Scribe::AgentPlanner.new(
+          config: Llm::ConfigResolver.call(function: :agent, account: session.account)
+        )
+        result = planner.call(
+          utterance: utterance,
+          screen: body[:screen] || {},
+          history: body[:history] || [],
+          instructions: body[:instructions]
+        )
+        meter_usage(session, :agent, result.llm, "plan")
+
+        render json: { transcript: heard&.text, say: result.say, say_target: result.say_target, steps: result.steps, done: result.done },
+               status: :ok
+      rescue JSON::ParserError
+        render_error(code: "validation_error", message: "payload must be valid JSON", status: :unprocessable_entity)
+      rescue Llm::Error => e
+        Rails.logger.error("Agent plan failed for session=#{session&.id}: #{e.class}: #{e.message}")
+        render_error(code: "planner_unavailable", message: "The planner model did not answer", status: :bad_gateway)
+      end
+
       # POST /api/v2/scribe_sessions/:id/tokens  (account token only)
       #
       # Mints a short-lived, session-scoped token a browser client uses to drive
@@ -850,6 +913,88 @@ module Api
             { fields: [ :key, :label, :type, :description, :minimum, :maximum, { enum: [] } ] }
           ]
         )
+      end
+
+      def plan_params
+        # A multipart request carries the JSON in a `payload` part.
+        source =
+          if params[:payload].is_a?(String)
+            ActionController::Parameters.new(JSON.parse(params[:payload]))
+          else
+            params
+          end
+        source.permit(
+          :utterance,
+          :instructions,
+          screen: [ :url, :title, { headings: [] }, { elements: [ :id, :role, :name, :value, :area, :hint, :within, :section, :checked, :current ] } ],
+          history: [ :command, :target, :name, :text, :result ]
+        )
+      end
+
+      # One spoken command is a few seconds of audio; this ceiling is about a
+      # minute of 16 kHz mono WAV, far above a command and far below a recording.
+      MAX_PLAN_AUDIO_BYTES = 2.megabytes
+
+      # Renders the failure and returns nil when the audio is rejected;
+      # otherwise returns its normalized content type.
+      def validate_plan_audio(upload)
+        if upload.respond_to?(:size) && upload.size > MAX_PLAN_AUDIO_BYTES
+          render_error(code: "validation_error", message: "audio exceeds #{MAX_PLAN_AUDIO_BYTES} bytes",
+                       status: :unprocessable_entity)
+          return nil
+        end
+
+        content_type = base_audio_type(upload.content_type).presence || "audio/wav"
+        unless ScribeSession::ALLOWED_AUDIO_TYPES.include?(content_type)
+          render_error(code: "validation_error",
+                       message: "unsupported audio content type: #{upload.content_type}",
+                       status: :unprocessable_entity)
+          return nil
+        end
+
+        content_type
+      end
+
+      # Transcribes one command through the same ASR seam as segment uploads and
+      # meters it. The upload is copied to a tempfile with a real audio
+      # extension, which some providers need to recognise the format.
+      def transcribe_command(session, upload, content_type)
+        config = Llm::ConfigResolver.call(function: :asr, account: session.account)
+        extension = Scribe::AudioSource.extension_for(upload.original_filename.to_s, content_type)
+        tmp = Tempfile.new([ "command", extension ])
+        begin
+          tmp.binmode
+          tmp.write(upload.read)
+          tmp.rewind
+          probe = Struct.new(:metadata, :content_type, :filename, :byte_size)
+                        .new({}, content_type, upload.original_filename.to_s, tmp.size)
+          result = Scribe::AsrStage.new(config: config).call(
+            tmp,
+            language: session.language,
+            mode: config.asr_mode,
+            audio_seconds: Scribe::AudioDuration.for_blob(probe, file: tmp).seconds
+          )
+        ensure
+          tmp.close!
+        end
+        meter_usage(session, :asr, Llm::Result.from_stage(result), "plan-asr")
+        result
+      end
+
+      # Best-effort, like the orchestrator's metering: a metering failure must
+      # not fail a result the model already produced.
+      def meter_usage(session, function, llm, label)
+        event = Metering::UsageRecorder.record(
+          account: session.account,
+          function: function,
+          result: llm,
+          api_token: session.api_token,
+          scribe_session: session,
+          dedupe_key: "#{session.id}:#{label}:#{SecureRandom.hex(8)}"
+        )
+        Metering::QuotaGuard.deduct!(event)
+      rescue StandardError => e
+        Rails.logger.error("Agent #{label} metering failed for session=#{session.id}: #{e.class}: #{e.message}")
       end
     end
   end

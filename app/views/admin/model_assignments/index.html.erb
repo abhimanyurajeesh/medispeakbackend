@@ -45,6 +45,14 @@ which is the configurable global default.
                   <span style="color: #9ca3af;">&mdash;</span>
                 <% end %>
               </td>
+            <% elsif function == "agent" %>
+              <td colspan="3" style="color: #9ca3af;">
+                Not configured &mdash; uses the structuring model.
+              </td>
+            <% elsif function == "live" %>
+              <td colspan="3" style="color: #9ca3af;">
+                Not configured &mdash; the live voice agent is off.
+              </td>
             <% else %>
               <td colspan="3" style="color: #9ca3af;">
                 Not configured &mdash; falls back to ENV defaults (e.g. OPENAI_ACCESS_TOKEN).

@@ -13,7 +13,7 @@ class AiModel < ApplicationRecord
   CAPABILITIES = %i[
     accepts_audio can_transcribe can_structure
     supports_json_schema supports_function_calling native_diarization
-    supports_vision supports_pdf
+    supports_vision supports_pdf supports_live
   ].freeze
 
   # The MINIMUM capability set a model needs to serve each assignment function.
@@ -23,6 +23,8 @@ class AiModel < ApplicationRecord
   FUNCTION_CAPABILITIES = {
     "asr" => %w[accepts_audio can_transcribe],
     "structuring" => %w[can_structure],
+    "agent" => %w[can_structure],
+    "live" => %w[supports_live],
     "ocr" => %w[supports_vision]
   }.freeze
 

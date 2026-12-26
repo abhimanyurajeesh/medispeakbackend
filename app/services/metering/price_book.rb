@@ -66,7 +66,7 @@ module Metering
       # Vision providers bill OCR in tokens, so :ocr always consults the token
       # table; a DocumentModelPrice row adds an optional per-page component.
       def tokens?(function)
-        function == :structuring || function == :ocr
+        function == :structuring || function == :ocr || function == :agent || function == :live
       end
 
       def pages?(function)

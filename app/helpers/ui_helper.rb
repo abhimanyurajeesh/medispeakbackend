@@ -26,6 +26,8 @@ module UiHelper
   CAPABILITY_LABELS = {
     "asr" => "Transcription",
     "structuring" => "Structuring",
+    "agent" => "Agent",
+    "live" => "Live voice",
     "ocr" => "Document OCR"
   }.freeze
 

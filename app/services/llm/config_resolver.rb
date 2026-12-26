@@ -16,19 +16,30 @@ module Llm
       @account = account
     end
 
+    # Functions with their own assignment that use another function's model
+    # until one is set: the agent can run on a faster model than structuring.
+    FALLBACK_FUNCTIONS = { agent: :structuring }.freeze
+
     def call
-      assignment = find_assignment
-      return Llm::DefaultConfigProvider.call(function: @function) unless assignment
+      assignment = find_assignment(@function)
+      fallback_function = FALLBACK_FUNCTIONS[@function]
+      assignment ||= find_assignment(fallback_function) if fallback_function
+      # Live voice has no ENV default: without an assignment the feature is off.
+      return nil if @function == :live && assignment.nil?
+
+      unless assignment
+        return Llm::DefaultConfigProvider.call(function: fallback_function || @function)
+      end
 
       config_for(assignment.ai_model, assignment.options, fallback_model: assignment.fallback_ai_model)
     end
 
     private
 
-    def find_assignment
+    def find_assignment(function)
       scopes.each do |scope_type, scope_id|
         assignment = ModelAssignment.find_by(
-          scope_type: scope_type, scope_id: scope_id, function: @function.to_s
+          scope_type: scope_type, scope_id: scope_id, function: function.to_s
         )
         return assignment if assignment
       end

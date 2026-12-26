@@ -78,6 +78,22 @@ module Llm
         raise map_transport_error(e)
       end
 
+      # Where and how to open a Live API (bidirectional WebSocket) session. The
+      # Live API is server-to-server, so the caller relays for the browser.
+      LiveTarget = Struct.new(:host, :path, :model, :bearer, keyword_init: true)
+
+      def live_target
+        model_id = config.api_model_id.to_s.sub(%r{\A(google/|publishers/google/models/)}, "")
+        raise Llm::Error, "invalid live model id: #{model_id.inspect}" unless model_id.match?(/\A[a-z0-9][a-z0-9._-]*\z/i)
+
+        LiveTarget.new(
+          host: aiplatform_host,
+          path: "/ws/google.cloud.aiplatform.v1.LlmBidiService/BidiGenerateContent",
+          model: "projects/#{project}/locations/#{vertex_location}/publishers/google/models/#{model_id}",
+          bearer: access_token
+        )
+      end
+
       private
 
       def chat(params)

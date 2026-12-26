@@ -93,12 +93,16 @@ Rails.application.routes.draw do
           post :commit
           # `retry` is a Ruby keyword, so the action is retry_session.
           post "retry", to: "scribe_sessions#retry_session"
+          post :plan
           post :tokens
           post "audio/chunks", to: "scribe_sessions#audio_chunks"
           post "audio/segments", to: "scribe_sessions#audio_segments"
           get "audio/status", to: "scribe_sessions#audio_status"
         end
       end
+
+      # WebSocket relay to the Live voice model; authenticated by `?token=`.
+      get "scribe_sessions/:id/live", to: ->(env) { Scribe::LiveEndpoint.call(env) }
 
       get :config, to: "config#show"
       get :usage, to: "usage#show"

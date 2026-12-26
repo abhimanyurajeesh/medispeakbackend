@@ -10,6 +10,28 @@ module Llm
     # defaults to "v1". For an endpoint already rooted at /v1, set
     # options[:api_version] = "".
     class OpenaiCompatible < Llm::Adapter
+      # Where and how to open an OpenAI Realtime (bidirectional WebSocket)
+      # session. Server-to-server: the caller relays for the browser.
+      LiveTarget = Struct.new(:host, :path, :model, :bearer, :protocol, keyword_init: true)
+
+      def live_target
+        model_id = config.api_model_id.to_s.sub(%r{\Aopenai/}, "")
+        raise Llm::Error, "invalid live model id: #{model_id.inspect}" unless model_id.match?(/\A[a-z0-9][a-z0-9._-]*\z/i)
+
+        uri = URI.parse(config.base_url.to_s)
+        raise Llm::Error, "live voice needs an https provider" unless uri.scheme == "https" && uri.host.present?
+        raise Llm::Error, "live voice needs the provider's API key" if config.api_key.blank?
+
+        version = config.options.key?(:api_version) ? config.options[:api_version].to_s : "v1"
+        LiveTarget.new(
+          host: uri.host,
+          path: "#{uri.path.chomp('/')}/#{version}/realtime?model=#{model_id}".gsub(%r{/+}, "/"),
+          model: model_id,
+          bearer: config.api_key,
+          protocol: :openai
+        )
+      end
+
       def transcribe(audio_io, language: nil, mode: :transcribe, audio_seconds: 0, **_opts)
         started = monotonic
         params = { model: config.api_model_id, file: audio_io }
